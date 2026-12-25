@@ -9,6 +9,7 @@
 
 import { makeConfig } from "./core/ids.ts";
 import { SqliteTraceStore } from "./store/sqlite-store.ts";
+import { DEFAULT_ROOT } from "./store/fs-store.ts";
 import { record, replay } from "./replay/replay.ts";
 import { createMockClient, type MockQuality } from "./provider/mock.ts";
 import { createGatewayClient } from "./provider/ai-gateway.ts";
@@ -59,7 +60,8 @@ import {
 } from "./score/labels.ts";
 import type { ReplayMode, Trace } from "./core/types.ts";
 
-const store = new SqliteTraceStore();
+// FR_STORE points the CLI at another store, e.g. the one production writes to.
+const store = new SqliteTraceStore(process.env["FR_STORE"] ?? DEFAULT_ROOT);
 const suites = new SuiteStore();
 const labels = new LabelStore();
 
@@ -175,6 +177,11 @@ function printTrace(trace: Trace): void {
   console.log(`  config  ${trace.config.id}  ${dim(trace.config.promptVersion)}`);
   console.log(`  input   ${JSON.stringify(trace.input)}`);
   console.log(`  output  ${JSON.stringify(trace.output)}`);
+  if (trace.error) {
+    // A run that threw is still a trace worth keeping, but "output null" on
+    // its own reads like a silent success.
+    console.log(`  error   ${trace.error.type ? `${trace.error.type}: ` : ""}${trace.error.message}`);
+  }
   console.log(
     `  totals  ${trace.totals.steps} spans · ${trace.totals.wallMs}ms · ` +
       `${trace.totals.inputTokens}+${trace.totals.outputTokens} tok · ${usd(trace.totals.costUsd)}`,
@@ -266,7 +273,7 @@ async function main(argv: string[]): Promise<number> {
     case "ls": {
       const entries = await store.list({ limit: Number(rest[0] ?? 20) });
       if (entries.length === 0) {
-        console.log(dim("No traces yet. Run: npm run fr -- record"));
+        console.log(dim("No traces yet. Run: fr record"));
         return 0;
       }
       for (const entry of entries) {

@@ -12,7 +12,16 @@
 
 import type { RecordableAgent } from "./replay.ts";
 
-const agents = new Map<string, RecordableAgent>();
+/**
+ * Kept on a process-wide key rather than in module scope. The CLI and the
+ * user's own agent module both import this registry, and if a package manager
+ * ever resolves the two to different copies (a global `fr` with a local
+ * install, a hoisting quirk), module-scoped state would split in two and the
+ * CLI would report "no agent registered" for an agent that was registered.
+ */
+const REGISTRY_KEY = Symbol.for("flight-recorder.agent-registry");
+const registryHost = globalThis as { [REGISTRY_KEY]?: Map<string, RecordableAgent> };
+const agents: Map<string, RecordableAgent> = (registryHost[REGISTRY_KEY] ??= new Map());
 
 export function registerAgent(agent: RecordableAgent): void {
   const existing = agents.get(agent.ref.name);

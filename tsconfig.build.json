@@ -1,0 +1,14 @@
+{
+  // Compiles the package for npm. Development still runs the .ts sources
+  // directly (Node strips the types), but Node refuses to strip types inside
+  // node_modules, so what ships has to be plain JavaScript plus .d.ts files.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rewriteRelativeImportExtensions": true,
+    "declaration": true,
+    "rootDir": ".",
+    "outDir": "dist"
+  },
+  "include": ["src", "examples"]
+}

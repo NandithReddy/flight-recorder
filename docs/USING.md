@@ -6,6 +6,14 @@ repository, on local models, with no API key. Nothing here is a sketch.
 The whole adoption path is: **wrap your agent once, record real runs, freeze the
 good ones, then run the frozen set against every change.**
 
+```bash
+npm install @nandithreddy/flight-recorder     # Node 24+
+npx fr agents
+```
+
+Every command below is `npx fr ...` in your project. (Inside a clone of this
+repository the same CLI is `npm run fr -- ...`.)
+
 ---
 
 ## What problem this actually solves
@@ -38,8 +46,7 @@ a different model, and stub the tools out.
 
 ```ts
 // ~/work/my-app/flightrecorder/support-agent.ts
-import { registerAgent } from "/path/to/flight-recorder/src/replay/registry.ts";
-import type { RecordableAgent } from "/path/to/flight-recorder/src/replay/replay.ts";
+import { registerAgent, type RecordableAgent } from "@nandithreddy/flight-recorder";
 
 export const supportAgent: RecordableAgent<string, string> = {
   ref: { name: "support-triage", version: "1.0.0" },
@@ -76,18 +83,91 @@ Point the CLI at that file with `FR_AGENTS` — a comma-separated list of module
 imported before any command runs:
 
 ```bash
-export FR_AGENTS=~/work/my-app/flightrecorder/support-agent.ts
-npm run fr -- agents
+export FR_AGENTS=./flightrecorder/support-agent.ts
+npx fr agents
 #   metrics-analyst@0.1.0     <- bundled examples
 #   orchestrator@0.1.0
 #   react-analyst@1.0.0
 #   support-triage@1.0.0      <- yours
 ```
 
+Node runs a `.ts` agent file directly (it strips the types), as long as the
+file is in your project rather than under `node_modules`. A `.js`/`.mjs` file
+works the same way.
+
 **Already using LangChain or LangGraph?** Skip the wrapper. `ModelClientChatBridge`
 is a `BaseChatModel`, so hand it to your existing graph and it records
 everything: see [examples/react-analyst.ts](../examples/react-analyst.ts), which
 is LangGraph's prebuilt ReAct agent running on this harness in twenty lines.
+LangChain is an optional peer, so install it yourself and import the bridge
+from its own entry point:
+
+```bash
+npm install @langchain/core @langchain/langgraph
+```
+
+```ts
+import { ModelClientChatBridge } from "@nandithreddy/flight-recorder/langchain";
+```
+
+**Which model client?** `ctx.client` is whatever you pass in:
+`createOllamaClient()`, `createGatewayClient()` (any `provider/model` through
+the AI Gateway, `AI_GATEWAY_API_KEY`), `createMockClient()`, or your own object
+with a `providerId` and a `generate(request)` method.
+
+## 1b. Record production traffic (optional, and the best source of cases)
+
+The questions you would write into a suite by hand are the ones you already
+thought of. The ones that hurt are the ones users asked. Wrap the live call
+site once:
+
+```ts
+import { createProductionRecorder, createGatewayClient } from "@nandithreddy/flight-recorder";
+import { supportAgent } from "./flightrecorder/support-agent.ts";
+
+const recorder = createProductionRecorder({
+  // Keep 5% of ordinary runs, every failure, and anything a user flagged.
+  sampling: { rate: 0.05, alwaysKeepErrors: true, alwaysKeepTags: ["flagged"] },
+  tags: ["prod"],
+});
+const client = createGatewayClient();
+
+export async function triage(question: string, reported = false) {
+  return recorder.run(supportAgent, question, {
+    client,
+    config: { model: "anthropic/claude-haiku-4.5", promptVersion: "v3" },
+    tags: reported ? ["flagged"] : [],
+  });
+}
+
+// On shutdown, wait for queued writes.
+process.on("SIGTERM", () => void recorder.close());
+```
+
+What it promises, because this sits on your request path:
+
+| | |
+|---|---|
+| Output and errors | Returned and rethrown exactly as the agent produced them. |
+| Recording failures | Never reach the caller. They go to `onError` (default: one `console.warn` per failure stage). |
+| Latency | Writes are queued off the request path; `flush()`/`close()` wait for them. |
+| Memory | At most `maxPendingWrites` (default 1000) queued; the rest are shed and counted. |
+| Secrets | Redacted on the way in, with the same rules as the CLI (`redact` to customise). |
+| Kill switch | `FR_DISABLED=1`, or `enabled: false`. |
+| Metrics | `recorder.stats()`: runs, captured, persisted, sampledOut, shed, failed, pending. |
+
+Traces land in `.flightrecorder/` in the working directory, or wherever
+`FR_STORE` points. Pass `store:` to use another `TraceStore`. Point the CLI at
+the same place and production runs are ordinary traces:
+
+```bash
+FR_STORE=/var/lib/my-app/flightrecorder npx fr ls
+FR_STORE=/var/lib/my-app/flightrecorder npx fr show <trace-id>
+FR_STORE=/var/lib/my-app/flightrecorder npx fr freeze <trace-id> --suite incidents --tag p0
+```
+
+That last line is the loop this project is for: a bad answer in production
+becomes a test case that blocks the next change from bringing it back.
 
 ## 2. Record real runs and freeze them into cases
 
@@ -101,7 +181,7 @@ suite, and it is the only part that needs thought:
 ```
 
 ```bash
-npm run fr -- seed --agent support-triage \
+npx fr seed --agent support-triage \
   --tasks ./tasks.json --suite support \
   --provider ollama --model qwen2.5:7b
 ```
@@ -127,7 +207,7 @@ Prefer to curate one at a time? `fr record --input "..."` then
 ## 3. Run the suite whenever something changes
 
 ```bash
-npm run fr -- matrix --suite support --models qwen2.5:7b,llama3.2:3b --modes live,stubbed
+npx fr matrix --suite support --models qwen2.5:7b,llama3.2:3b --modes live,stubbed
 ```
 
 ```
@@ -156,7 +236,7 @@ instead of re-doing the inference.
 ## 4. Make it block a bad merge
 
 ```bash
-npm run fr -- gate --suite support --baseline qwen2.5:7b --candidate llama3.2:3b
+npx fr gate --suite support --baseline qwen2.5:7b --candidate llama3.2:3b
 ```
 
 ```
@@ -176,7 +256,7 @@ them:
 
 ```bash
 git add flightrecorder/ && git commit -m "Freeze the support suite"
-npm run fr -- export --suite support     # now it can pin to that commit
+npx fr export --suite support     # now it can pin to that commit
 git add flightrecorder/traces/ && git commit --amend --no-edit
 ```
 
@@ -191,10 +271,10 @@ env:
   FR_AGENTS: ./flightrecorder/support-agent.ts
 steps:
   - run: npm ci
-  - run: npm run fr -- import --suite support
-  - run: npm run fr -- matrix --suite support --provider ollama
+  - run: npx fr import --suite support
+  - run: npx fr matrix --suite support --provider ollama
         --models qwen2.5:7b --modes live --concurrency 4
-  - run: npm run fr -- gate --suite support
+  - run: npx fr gate --suite support
         --baseline "qwen2.5:7b#v1" --candidate "qwen2.5:7b#v1"
         --baseline-committed --fail-on-any-regression --no-judge
 ```
@@ -226,8 +306,8 @@ arithmetic, fabricated figures — the first time it saw a real model.
 
 **Three honest limits, so nothing surprises you:**
 
-- **The LLM judge is not trustworthy yet** — κ = 0.209 against human labels here,
-  below the 0.6 bar, so the system marks those verdicts untrusted and the gate
+- **The LLM judge is not trustworthy yet** — κ = 0.429 against held-out human
+  labels here (0.687 on the labels its prompt was tuned on), below the 0.6 bar, so the system marks those verdicts untrusted and the gate
   refuses to block on them. Deterministic assertions do the blocking. Pass
   `--no-judge` and lose nothing that matters.
 - **Small suites cannot detect small regressions.** Under ~20 cases the gate will

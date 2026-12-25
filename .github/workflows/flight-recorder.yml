@@ -44,6 +44,30 @@ jobs:
           npm run fr -- doctor --suite metrics
 
   # ---------------------------------------------------------------------------
+  # Proves the package works for someone who installs it. Unit tests import
+  # the sources, so they cannot see a packaging mistake: a file missing from
+  # `files`, an import that only resolves inside the repo, a type that does not
+  # ship. This installs the packed tarball into an empty project, without
+  # LangChain, and drives the CLI, the API and the types from there.
+  # ---------------------------------------------------------------------------
+  package:
+    name: packed tarball installs and runs
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      - name: build, pack, install in a clean project, exercise it
+        run: npm run smoke:pack
+
+  # ---------------------------------------------------------------------------
   # Proves the gate actually catches a regression — with no models and no
   # secrets, so it runs for anyone who forks this.
   #
