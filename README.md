@@ -41,16 +41,37 @@ A worked example is [PR #2](https://github.com/NandithReddy/flight-recorder/pull
 an innocuous-looking prompt cleanup where all 174 tests pass, typecheck is
 clean, and the gate blocks it anyway.
 
-## Quickstart
+## Install
 
-Requires **Node 24+** — it runs TypeScript directly and uses the built-in
-`node:sqlite`, both of which are flag-gated on earlier releases. CI runs Node 24;
-development was on 25.
+Requires **Node 24+**, for the built-in `node:sqlite`.
+
+```bash
+npm install @nandithreddy/flight-recorder
+npx fr agents                     # the CLI is `fr`
+```
+
+```ts
+import { createProductionRecorder, registerAgent } from "@nandithreddy/flight-recorder";
+```
+
+The package ships compiled JavaScript with type definitions. LangChain is an
+optional peer dependency, installed only if you use the LangGraph bridge
+(`@nandithreddy/flight-recorder/langchain`). CI installs the packed tarball
+into an empty project on every push and drives the CLI, the API and the types
+from there ([scripts/pack-smoke.ts](scripts/pack-smoke.ts)).
+
+**Adopting it for your own agent: [docs/USING.md](docs/USING.md).**
+
+## Quickstart (this repository)
+
+Development runs the TypeScript sources directly, with no build step. CI runs
+Node 24; development was on 25.
 
 ```bash
 npm install
-npm test          # 203 tests
+npm test          # 230 tests
 npm run typecheck
+npm run smoke:pack   # pack, install in a clean project, exercise it
 ```
 
 Record a run, freeze it into a test case, then replay under a degraded
@@ -62,6 +83,9 @@ npm run fr -- freeze <trace-id>            # propose assertions, write a case
 npm run fr -- replay <trace-id> degraded   # re-run under a worse config
 npm run fr -- check <case-id> <new-trace>  # evaluate the case
 ```
+
+Inside the repo `npm run fr --` and `fr` are the same CLI; installed, it is
+`npx fr`.
 
 No API key needed, at any phase. The default provider is a deterministic mock;
 add `--provider ollama` for real local models.
@@ -96,9 +120,61 @@ pass  max_wall_ms(60)                13ms (limit 60ms)
 Every resource check passes. Only the semantic ones catch it. That is the
 failure mode this project exists to catch.
 
+## Recording production traffic
+
+The cases worth having are the ones real users hit. `createProductionRecorder`
+records live runs from inside your app, with three guarantees a request handler
+needs:
+
+- **It is invisible to the caller.** You get the agent's exact output, or the
+  exact error object it threw. Recording never changes either.
+- **It fails open.** A full disk, a locked database or a broken sampler is
+  reported to `onError` (by default one warning per failure type) and the
+  request carries on.
+- **It does not add latency or unbounded memory.** Writes are queued off the
+  request path and capped (`maxPendingWrites`); past the cap, traces are shed
+  and counted, never buffered.
+
+```ts
+import { createGatewayClient, createProductionRecorder } from "@nandithreddy/flight-recorder";
+import { supportAgent } from "./support-agent.ts";
+
+const recorder = createProductionRecorder({
+  sampling: { rate: 0.05, alwaysKeepErrors: true, alwaysKeepTags: ["flagged"] },
+  tags: ["prod"],
+});
+const client = createGatewayClient();
+
+app.post("/triage", async (req, res) => {
+  const answer = await recorder.run(supportAgent, req.body.question, {
+    client,
+    config: { model: "anthropic/claude-haiku-4.5", promptVersion: "v3" },
+    tags: req.body.reported ? ["flagged"] : [],
+  });
+  res.json({ answer });
+});
+
+process.on("SIGTERM", () => recorder.close());
+```
+
+Sampling is deterministic (a hash of the trace id), keeps every error and
+every flagged run, and keeps cost outliers. Credentials are redacted before
+anything is stored. Kept traces go to the same SQLite store the CLI reads, so a
+production incident becomes a regression case in one step:
+
+```bash
+FR_STORE=/var/lib/my-app/flightrecorder npx fr ls
+FR_STORE=/var/lib/my-app/flightrecorder npx fr freeze <trace-id> --suite incidents
+```
+
+Set `FR_DISABLED=1` to turn recording off without touching code.
+`recorder.stats()` reports runs, captured, persisted, sampled-out, shed and
+failed counts for your metrics.
+
 ## Where things live
 
-Traces are data and live in `.flightrecorder/traces.db` (local, gitignored).
+Traces are data and live in `.flightrecorder/traces.db` (local, gitignored;
+`FR_STORE` points at another directory).
 Test cases are code and live in `flightrecorder/suites/*.json` (committed, and
 reviewed in a pull request like any other test). See
 [DECISIONS D-017](docs/DECISIONS.md).
@@ -128,6 +204,9 @@ reviewed in a pull request like any other test). See
 | `fr models` | List locally available Ollama models |
 | `fr price [YYYY-MM-DD]` | Cost table, with promotional rates resolved |
 | `fr stats` | Store size and dedupe savings |
+
+Environment: `FR_AGENTS` loads your agent modules, `FR_STORE` picks the trace
+store, `FR_DISABLED=1` turns off production recording.
 
 ## Real models, no API key
 
@@ -401,6 +480,8 @@ src/recorder/   span capture, redaction, sampling, trace assembly
 src/store/      trace storage — SQLite (default) and filesystem
 src/freeze/     assertion proposal, evaluation, suite files
 src/replay/     record and replay entrypoints
+src/production.ts  fail-open, sampled recording for live traffic
+src/index.ts    the package's public API
 examples/       demo + nested agents used as the harness's test subjects
 flightrecorder/ committed test suites
 docs/           spec, phase checklist, decision log

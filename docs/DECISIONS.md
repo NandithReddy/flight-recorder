@@ -1101,3 +1101,48 @@ to block on them, and the deterministic tier keeps doing the work.
 — figure only, or figure plus support — and a fresh set is labelled under it. A
 judge and a human applying the same written rule is the only version of this
 measurement that means what it claims to.
+
+### D-050 · Shipped as compiled JavaScript, because Node will not strip types inside node_modules
+
+The project runs its TypeScript directly, which was fine while the only way to
+use it was a clone. Packing it as-is and installing the tarball into an empty
+project failed on the first import with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`.
+A local `npm install ../flight-recorder` had appeared to work, because it
+installs a symlink, and the resolved path then sits outside `node_modules`.
+Only a real tarball install showed the failure.
+
+So the package is compiled with `tsc -p tsconfig.build.json` on `npm pack`,
+using `rewriteRelativeImportExtensions` so the `.ts` import specifiers become
+`.js`. Development is unchanged: `npm run fr` and the tests still run the
+sources. The test for this is the one that found it: CI installs the packed
+tarball into an empty project and uses it from there (`scripts/pack-smoke.ts`).
+Importing the sources can never catch a packaging mistake.
+
+LangChain became an optional peer in the same change. It accounted for most of
+a 105 MB install (`@langchain/*` 38 MB plus `js-tiktoken` 21 MB) for one
+example agent. The example is now registered lazily and loads LangGraph on its
+first run, so `fr` starts without it and the install is 44 MB.
+
+**Reverses if:** Node supports type stripping under `node_modules`, at which
+point the build step is overhead with nothing to show for it.
+
+### D-051 · Production recording fails open, and gives the caller back the agent's own error
+
+`record()` folds an agent's exception into the trace and resolves normally.
+That is right for a replay, where the failure *is* the result. On a live
+request path it is wrong twice over: the handler would see success where the
+agent threw, and a store failure would surface as a request failure.
+`createProductionRecorder` therefore wraps the agent to capture its real
+outcome and hands it back verbatim, the same error object and not a copy. It
+treats every recording-side failure (capture, sampling, store open, write) as
+something to report to `onError`, never to throw.
+
+Two smaller calls follow from "recording must be invisible". Writes are queued
+and not awaited, with a hard cap (`maxPendingWrites`), because a stalled
+database should cost traces, not latency or memory. And the default `onError`
+warns once per failure stage, because a broken store would otherwise log on
+every request and get muted, and then the next real failure goes unseen too.
+
+**Reverses if:** someone needs a guarantee that a trace was kept before the
+response is sent (an audit requirement, say). That calls for a separate,
+explicitly blocking mode, not a change to this default.
