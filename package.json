@@ -1,32 +1,96 @@
 {
-  "name": "flight-recorder",
-  "version": "0.0.0",
-  "private": true,
+  "name": "@nandithreddy/flight-recorder",
+  "version": "0.1.0",
   "type": "module",
-  "description": "Evaluation and regression harness for LLM agents",
+  "description": "Evaluation and regression harness for LLM agents: record runs, freeze them into test cases, gate changes in CI.",
+  "keywords": [
+    "llm",
+    "agents",
+    "evaluation",
+    "regression-testing",
+    "tracing",
+    "opentelemetry",
+    "ci"
+  ],
+  "license": "MIT",
+  "author": "Nandith Reddy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NandithReddy/flight-recorder.git"
+  },
+  "homepage": "https://github.com/NandithReddy/flight-recorder#readme",
+  "bugs": {
+    "url": "https://github.com/NandithReddy/flight-recorder/issues"
+  },
   "engines": {
     "node": ">=24"
   },
+  "bin": {
+    "fr": "dist/src/cli.js"
+  },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./langchain": {
+      "types": "./dist/src/provider/langchain-bridge.d.ts",
+      "default": "./dist/src/provider/langchain-bridge.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "docs/USING.md"
+  ],
+  "sideEffects": [
+    "./dist/examples/register.js",
+    "./dist/src/cli.js"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "fr": "node src/cli.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "prepack": "npm run clean && npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
-  },
-  "devDependencies": {
-    "@opentelemetry/sdk-trace-base": "^2.10.0",
-    "@types/node": "^26.2.0",
-    "typescript": "^7.0.2",
-    "vitest": "^4.1.10"
+    "test:watch": "vitest",
+    "smoke:pack": "node scripts/pack-smoke.ts"
   },
   "dependencies": {
-    "@langchain/core": "^1.2.7",
-    "@langchain/langgraph": "^1.4.9",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/resources": "^2.10.0",
     "@opentelemetry/sdk-trace-node": "^2.10.0",
     "@opentelemetry/semantic-conventions": "^1.43.0",
     "ai": "^7.0.64",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@langchain/core": "^1.2.7",
+    "@langchain/langgraph": "^1.4.9"
+  },
+  "peerDependenciesMeta": {
+    "@langchain/core": {
+      "optional": true
+    },
+    "@langchain/langgraph": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@langchain/core": "^1.2.7",
+    "@langchain/langgraph": "^1.4.9",
+    "@opentelemetry/sdk-trace-base": "^2.10.0",
+    "@types/node": "^26.2.0",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12"
   }
 }
